@@ -12,8 +12,8 @@ and Rox all read the same `src/lib.rs` in that library.
 
 Use `rats-` for every Cargo package in this dialect. Rat uses underscores
 in package names. The root `rats-checks` package hosts the checker and tests. All
-packages have `publish = false`. Use the Git repository while the design
-settles. The Cargo names above are also the planned crates.io names.
+packages have `publish = false`. Box and Lux pin the same Git revision.
+The Den serves the checked libraries and standalone scripts.
 
 ## Read one output bit
 
@@ -155,14 +155,17 @@ target/proof-set rats_layout rats_flow -- rats_flow rats_layout  # complete
 target/proof-set rats_layout rats_flow -- rats_flow rats_flow    # incomplete
 ```
 
-`make den-script` needs a Rat build with `rat den script` and `rat script`
-(tested with the development build `714cb76`). With no `RAT_DEN` set,
+`make den-script` uses Rat with dialect search and script support
+(tested with development build `fa7545a`). With no `RAT_DEN` set,
 the [Rust test](scripts/tests/den.rs)
 stages `proof_set@0.1.0` in a temporary Den. Set `RAT_DEN` and `RAT_DEN_KEY`
 to read from a configured Den that already has the script. The test only
 writes to its own temporary directory.
 
-Rat fetches source. The client checks the signed release, dialect,
+For a configured Den, use `rat search --dialect rats` to list scripts and
+`rat script proof_set@0.1.0 --dialect rats` to print the pinned source.
+The test checks discovery and requires a request for an unknown dialect
+to fail without returning any source. The client checks the signed release, dialect,
 digest, and exact bytes against this checkout before it runs anything.
 It then checks the script with Rattle and exercises a complete and an
 incomplete input. Set both `RATS_EXPECTED` and `RATS_PROVED` to newline-

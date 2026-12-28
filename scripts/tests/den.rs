@@ -104,8 +104,7 @@ fn output(cmd: &mut Command) -> Result<Vec<u8>> {
 }
 
 fn fetch(root: &Path) -> Result<Vec<u8>> {
-    let mut fetch = rat(root);
-    if env::var_os("RAT_DEN").is_none() {
+    let local = if env::var_os("RAT_DEN").is_none() {
         let den = root.join("den");
         fs::create_dir_all(den.join("index"))?;
         fs::write(root.join("proof_set.rs"), SCRIPT)?;
@@ -130,17 +129,38 @@ fn fetch(root: &Path) -> Result<Vec<u8>> {
         output(add.args(["--about", "Match the requested proof names exactly"]))?;
         output(rat(root).args(["den", "sign", "den", "--key", "test.key"]))?;
         output(rat(root).args(["den", "check", "den"]))?;
-        fetch
-            .env("RAT_DEN", den)
-            .env("RAT_DEN_KEY", key.lines().next().context("no public key")?);
-    }
-    fetch.env("RAT_CACHE", root.join("cache"));
-    fetch.args([
-        "script",
-        &format!("proof_set@{VERSION}"),
+        Some((den, key.lines().next().context("no public key")?.to_owned()))
+    } else {
+        None
+    };
+    let client = || {
+        let mut cmd = rat(root);
+        if let Some((den, key)) = &local {
+            cmd.env("RAT_DEN", den).env("RAT_DEN_KEY", key);
+        }
+        cmd.env("RAT_CACHE", root.join("cache"));
+        cmd
+    };
+    // Discovery is dialect-specific. Fetch the pinned version even when the
+    // configured Den advertises a newer release of the same script.
+    let results: Value = serde_json::from_slice(&output(client().args([
+        "search",
+        "proof_set",
         "--dialect",
         "rats",
-    ]);
+        "--json",
+    ]))?)?;
+    ensure!(
+        results["format"] == "rat-search-1"
+            && results["packages"] == serde_json::json!([])
+            && results["scripts"].as_array().is_some_and(|rows| rows
+                .iter()
+                .any(|row| row["name"] == "proof_set" && row["dialect"] == "rats")),
+        "missing Rats script in Den search: {results}"
+    );
+    let name = format!("proof_set@{VERSION}");
+    let mut fetch = client();
+    fetch.args(["script", &name, "--dialect", "rats"]);
     let raw = output(&mut fetch)?;
     let info: Value = serde_json::from_slice(&output(fetch.arg("--json"))?)?;
     ensure!(
@@ -155,7 +175,16 @@ fn fetch(root: &Path) -> Result<Vec<u8>> {
             && info["yanked"].is_null(),
         "Den script does not match this checkout"
     );
-    println!("proof_set@{VERSION}  rats  {}", info["sha256"]);
+    let wrong = client()
+        .args(["script", &name, "--dialect", "other"])
+        .output()?;
+    ensure!(
+        wrong.status.code() == Some(1)
+            && wrong.stdout.is_empty()
+            && String::from_utf8_lossy(&wrong.stderr).contains("dialect `other`"),
+        "expected a dialect refusal, got {wrong:?}"
+    );
+    println!("{name}  rats  {}", info["sha256"]);
     Ok(raw)
 }
 
