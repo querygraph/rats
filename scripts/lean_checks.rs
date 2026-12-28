@@ -1,4 +1,5 @@
 //! Give a checker of Lean exports files that it must accept or refuse.
+//! Nothing in this script is proved. It was tested with BLean and with two fake checkers that must fail.
 //!
 //!   lean_checks suite DIR            -- CHECKER ARGS {}   every DIR/good/**.ndjson and DIR/bad/**.ndjson
 //!   lean_checks names EXPORT...      -- CHECKER ARGS {}   names that a kernel knows, declared otherwise

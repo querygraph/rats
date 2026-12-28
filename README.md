@@ -192,7 +192,8 @@ The checker must exit with 0 to accept, 1 to reject and 2 to decline. The
 exports come from lean4export and are not in this repository. The first
 two parts replace Python tests of
 [BLean](https://github.com/querygraph/blean). As a control, try `true {}`
-and `false {}` as the checker: both must fail.
+and `false {}` as the checker: both must fail. Nothing in the script is
+proved.
 
 ## Use the source
 
