@@ -3,6 +3,9 @@
 //!
 //!   lean_checks suite DIR            -- CHECKER ARGS {}   every DIR/good/**.ndjson and DIR/bad/**.ndjson
 //!   lean_checks names EXPORT...      -- CHECKER ARGS {}   names that a kernel knows, declared otherwise
+//!   lean_checks terms EXPORT...      -- CHECKER ARGS {}   wrong arguments, domains and local bindings
+//!   lean_checks blocks EXPORT...     -- CHECKER ARGS {}   inductive types with something wrong in one place
+//!   lean_checks nested               -- CHECKER ARGS {}   long function types within each other
 //!   lean_checks numerals EXPORT      -- CHECKER ARGS {}   built-in operations, each operand written in every way
 //!
 //! {} stands for the file. The checker must exit with 0 to accept, 1 to reject and 2 to decline. Before `--`:
@@ -11,8 +14,11 @@
 //!   --seconds N        time for one file (60)
 //!   --declines         a decline is no failure; it is counted either way
 //!   --keep DIR         keep the files with a wrong verdict there
+//!   --says TEXT        what the checker says when it rejects a declaration, with {} for its name, as in "error: {}: ";
+//!                      it must then name the right one, where the case has one (`terms` and `nested`)
 //!
-//! `names` needs small exports with Nat, Eq and their recursors. `numerals` takes what it needs from an export of Init.
+//! `names` and `terms` need small exports with Nat, Eq, Prod, PLift and their recursors, and `blocks` one of BLean's
+//! tests/data/Blocks.lean. `numerals` takes what it needs from an export of Init.
 //! It ends with 0 only if each case was judged exactly once in each run, as it should be.
 #![forbid(unsafe_code)]
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -408,6 +414,7 @@ struct Export {
     next_level: u64,
     params: HashMap<u64, u64>,
     one: u64,
+    two: u64,
 }
 
 impl Export {
@@ -429,6 +436,7 @@ impl Export {
             next_level: 1,
             params: HashMap::new(),
             one: 0,
+            two: 0,
         };
         let mut names = HashMap::new();
         for row in rows {
@@ -448,6 +456,9 @@ impl Export {
                 e.next_level = e.next_level.max(id + 1);
                 if row.id("succ") == Some(0) {
                     e.one = id;
+                }
+                if e.one > 0 && row.id("succ") == Some(e.one) {
+                    e.two = id;
                 }
                 if let Some(p) = row.id("param") {
                     e.params.insert(p, id);
@@ -549,6 +560,71 @@ impl Export {
         let d = Map(d.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
         self.row(&map([(kind, d)]));
     }
+    fn axiom(&mut self, name: &str, ty: u64) -> u64 {
+        let id = self.name("", name);
+        let unsafe_ = Json::Bool(false);
+        self.row(&map([(
+            "axiom",
+            map([
+                ("name", num(id)),
+                ("type", num(ty)),
+                ("levelParams", nums(&[])),
+                ("isUnsafe", unsafe_),
+            ]),
+        )]));
+        self.constant(name, &[])
+    }
+    fn local(&mut self, ty: u64, value: u64, body: u64, have: bool) -> u64 {
+        let have = Json::Bool(have);
+        self.term(
+            "letE",
+            map([
+                ("type", num(ty)),
+                ("value", num(value)),
+                ("body", num(body)),
+                ("name", num(0)),
+                ("nondep", have),
+            ]),
+        )
+    }
+    fn proj(&mut self, family: &str, field: u64, of: u64) -> u64 {
+        self.term(
+            "proj",
+            map([
+                ("typeName", num(self.ids[family])),
+                ("idx", num(field)),
+                ("struct", num(of)),
+            ]),
+        )
+    }
+    fn level(&mut self, kind: &str, data: u64) -> u64 {
+        let id = self.next_level;
+        self.next_level += 1;
+        self.row(&map([("il", num(id)), (kind, num(data))]));
+        id
+    }
+    /// The universe level 2.
+    fn two(&mut self) -> u64 {
+        if self.two == 0 {
+            self.two = self.level("succ", self.one);
+        }
+        self.two
+    }
+    /// The name `u` and the universe level with this name.
+    fn universe(&mut self) -> (u64, u64) {
+        let u = if let Some(u) = self.ids.get("u") {
+            *u
+        } else {
+            self.name("", "u")
+        };
+        let level = self
+            .params
+            .get(&u)
+            .copied()
+            .unwrap_or_else(|| self.level("param", u));
+        self.params.insert(u, level);
+        (u, level)
+    }
     /// The theorem `left = right`, by reflexivity.
     fn claim(&mut self, name: &str, ty: u64, left: u64, right: u64) {
         let (eq, refl) = (
@@ -568,6 +644,8 @@ impl Export {
 struct Case {
     label: String,
     good: bool,
+    /// The declaration that a checker should name when it rejects the file.
+    blame: Option<String>,
     text: Source,
 }
 
@@ -576,6 +654,7 @@ enum Source {
     Text(String),
     /// Claims for `numerals`, which writes its files only when they are needed.
     Claims(Vec<Claim>),
+    Chain(Chain),
 }
 
 fn find(dir: &Path, good: bool, out: &mut Vec<Case>) -> io::Result<()> {
@@ -589,6 +668,7 @@ fn find(dir: &Path, good: bool, out: &mut Vec<Case>) -> io::Result<()> {
             out.push(Case {
                 label: path.display().to_string(),
                 good,
+                blame: None,
                 text: Source::File(path),
             });
         }
@@ -598,6 +678,74 @@ fn find(dir: &Path, good: bool, out: &mut Vec<Case>) -> io::Result<()> {
 
 /// Lean drops these from the binder types of a recursor that it makes, by name.
 const MARKERS: [&str; 4] = ["outParam", "semiOutParam", "optParam", "autoParam"];
+
+/// An inductive type with one constructor that has one field.
+fn add_family(
+    e: &mut Export,
+    [x, mk, rec, u]: [u64; 4],
+    [ty, mk_ty, rec_ty, rhs]: [u64; 4],
+    structure: bool,
+) {
+    let flag = Json::Bool;
+    let mut kind = vec![
+        ("all", nums(&[x])),
+        ("ctors", nums(&[mk])),
+        ("isRec", flag(false)),
+        ("isUnsafe", flag(false)),
+        ("levelParams", nums(&[])),
+        ("name", num(x)),
+        ("numIndices", num(0)),
+        ("numNested", num(0)),
+        ("numParams", num(0)),
+        ("type", num(ty)),
+    ];
+    if e.legacy {
+        kind.push(("isReflexive", flag(false)));
+    } else {
+        kind.extend([
+            ("isImpredicative", flag(false)),
+            ("isK", flag(false)),
+            ("hasLargeElim", flag(true)),
+        ]);
+        kind.extend([
+            ("hasProjections", flag(structure)),
+            ("hasEta", flag(structure)),
+        ]);
+    }
+    let kind = Map(kind.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
+    let ctor = map([
+        ("cidx", num(0)),
+        ("induct", num(x)),
+        ("isUnsafe", flag(false)),
+        ("levelParams", nums(&[])),
+        ("name", num(mk)),
+        ("numFields", num(1)),
+        ("numParams", num(0)),
+        ("type", num(mk_ty)),
+    ]);
+    let rule = map([("ctor", num(mk)), ("nfields", num(1)), ("rhs", num(rhs))]);
+    let recursor = map([
+        ("all", nums(&[x])),
+        ("isUnsafe", flag(false)),
+        ("k", flag(false)),
+        ("levelParams", nums(&[u])),
+        ("name", num(rec)),
+        ("numIndices", num(0)),
+        ("numMinors", num(1)),
+        ("numMotives", num(1)),
+        ("numParams", num(0)),
+        ("rules", List(vec![rule])),
+        ("type", num(rec_ty)),
+    ]);
+    e.row(&map([(
+        "inductive",
+        map([
+            ("types", List(vec![kind])),
+            ("ctors", List(vec![ctor])),
+            ("recs", List(vec![recursor])),
+        ]),
+    )]));
+}
 
 /// A structure with one field, `marker False`, where the marker makes each proposition true. If the recursor hands the
 /// field out as a proof of False, and the last theorem uses that, the file proves False.
@@ -618,17 +766,7 @@ fn marked(base: &Export, marker: &str, strip: bool) -> String {
     let head = e.constant(marker, &[]);
     let field = e.app(head, &args);
     let seen = if strip { falsity } else { field };
-    let u = if let Some(u) = e.ids.get("u") {
-        *u
-    } else {
-        e.name("", "u")
-    };
-    let level = e.params.get(&u).copied().unwrap_or_else(|| {
-        let l = e.next_level;
-        e.next_level += 1;
-        e.row(&map([("il", num(l)), ("param", num(u))]));
-        l
-    });
+    let (u, level) = e.universe();
     let (x, mk, rec) = (e.name("", "Box"), e.name("Box", "mk"), e.name("Box", "rec"));
     let (boxed, make) = (e.constant("Box", &[]), e.constant("Box.mk", &[]));
     let sort = e.term("sort", num(level));
@@ -646,63 +784,7 @@ fn marked(base: &Export, marker: &str, strip: bool) -> String {
     let rhs = e.lam(minor, rhs);
     let rhs = e.lam(motive, rhs);
     let (type0, mk_ty) = (e.term("sort", num(e.one)), e.pi(field, boxed));
-    let no = Json::Bool(false);
-    let yes = Json::Bool(true);
-    let mut kind = vec![
-        ("all", nums(&[x])),
-        ("ctors", nums(&[mk])),
-        ("isRec", no.clone()),
-        ("isUnsafe", no.clone()),
-        ("levelParams", nums(&[])),
-        ("name", num(x)),
-        ("numIndices", num(0)),
-        ("numNested", num(0)),
-        ("numParams", num(0)),
-        ("type", num(type0)),
-    ];
-    if e.legacy {
-        kind.push(("isReflexive", no.clone()));
-    } else {
-        kind.extend([
-            ("isImpredicative", no.clone()),
-            ("isK", no.clone()),
-            ("hasProjections", yes.clone()),
-        ]);
-        kind.extend([("hasEta", yes.clone()), ("hasLargeElim", yes)]);
-    }
-    let kind = Map(kind.into_iter().map(|(k, v)| (k.to_string(), v)).collect());
-    let ctor = map([
-        ("cidx", num(0)),
-        ("induct", num(x)),
-        ("isUnsafe", no.clone()),
-        ("levelParams", nums(&[])),
-        ("name", num(mk)),
-        ("numFields", num(1)),
-        ("numParams", num(0)),
-        ("type", num(mk_ty)),
-    ]);
-    let rule = map([("ctor", num(mk)), ("nfields", num(1)), ("rhs", num(rhs))]);
-    let recursor = map([
-        ("all", nums(&[x])),
-        ("isUnsafe", no.clone()),
-        ("k", no),
-        ("levelParams", nums(&[u])),
-        ("name", num(rec)),
-        ("numIndices", num(0)),
-        ("numMinors", num(1)),
-        ("numMotives", num(1)),
-        ("numParams", num(0)),
-        ("rules", List(vec![rule])),
-        ("type", num(rec_ty)),
-    ]);
-    e.row(&map([(
-        "inductive",
-        map([
-            ("types", List(vec![kind])),
-            ("ctors", List(vec![ctor])),
-            ("recs", List(vec![recursor])),
-        ]),
-    )]));
+    add_family(&mut e, [x, mk, rec, u], [type0, mk_ty, rec_ty, rhs], true);
     let rec = e.constant("Box.rec", &[0]);
     let (motive, minor, value) = (
         e.lam(boxed, falsity),
@@ -918,6 +1000,709 @@ fn claims() -> (Vec<Claim>, Vec<Claim>) {
     (right, wrong)
 }
 
+// ---- terms: arguments, domains and local bindings
+
+fn prod(e: &mut Export, a: u64, b: u64) -> u64 {
+    let f = e.constant("Prod", &[0, 0]);
+    e.app(f, &[a, b])
+}
+fn make(e: &mut Export, a: u64, b: u64, x: u64, y: u64) -> u64 {
+    let f = e.constant("Prod.mk", &[0, 0]);
+    e.app(f, &[a, b, x, y])
+}
+/// ((((x, 0).1, 0).1, 0).1 ...
+fn nested_pairs(e: &mut Export, levels: u32, x: u64) -> u64 {
+    let (nat, zero) = (e.constant("Nat", &[]), e.constant("Nat.zero", &[]));
+    (0..levels).fold(x, |x, _| {
+        let pair = make(e, nat, nat, x, zero);
+        e.proj("Prod", 0, pair)
+    })
+}
+
+type Named = (&'static str, u64);
+
+/// Arguments of type Nat, right ones and wrong ones. The wrong ones have the wanted type at first sight, or drop their
+/// wrong part when they reduce.
+fn arguments(e: &mut Export) -> (Vec<Named>, Vec<Named>) {
+    let (nat, zero, succ) = (
+        e.constant("Nat", &[]),
+        e.constant("Nat.zero", &[]),
+        e.constant("Nat.succ", &[]),
+    );
+    let (arrow, x, sort) = (e.pi(nat, nat), e.var(0), e.term("sort", num(e.one)));
+    let (nats, applied) = (prod(e, nat, nat), prod(e, arrow, nat));
+    let twice = prod(e, nats, nat);
+    let (point, both) = (e.axiom("point", nats), e.axiom("both", applied));
+    let first = e.lam(nat, zero);
+    // use p : P p.1 -> Nat, whatever p is.
+    let family = e.pi(nat, sort);
+    let family = e.axiom("P", family);
+    let field = e.proj("Prod", 0, x);
+    let ty = e.app(family, &[field]);
+    let ty = e.pi(ty, nat);
+    let ty = e.pi(nats, ty);
+    let used = e.axiom("use", ty);
+    let other = e.axiom("other", nats);
+    let [same, second, foreign] = [
+        ("same", 0, point),
+        ("second", 1, point),
+        ("foreign", 0, other),
+    ]
+    .map(|(name, i, of)| {
+        let t = e.proj("Prod", i, of);
+        let ty = e.app(family, &[t]);
+        e.axiom(name, ty)
+    });
+    let (mut right, mut wrong) = (Vec::new(), Vec::new());
+
+    right.push(("field of a constant", e.proj("Prod", 1, point)));
+    let t = make(e, nat, nat, zero, zero);
+    right.push(("field of a pair", e.proj("Prod", 0, t)));
+    let deep = make(e, nats, nat, point, zero);
+    let t = e.proj("Prod", 0, deep);
+    right.push(("field of a field", e.proj("Prod", 1, t)));
+    let t = e.app(succ, &[field]);
+    let t = e.lam(nats, t);
+    right.push(("field of a variable", e.app(t, &[point])));
+    let t = e.proj("Prod", 0, field);
+    let t = e.app(succ, &[t]);
+    let t = e.lam(twice, t);
+    right.push(("field of a field of a variable", e.app(t, &[deep])));
+    let function = e.proj("Prod", 0, both);
+    right.push(("field that is applied", e.app(function, &[zero])));
+    let t = make(e, nat, nat, x, x);
+    let t = e.local(nat, zero, t, false);
+    right.push(("field of a let", e.proj("Prod", 0, t)));
+    right.push(("type that reads the field", e.app(used, &[point, same])));
+    right.push(("let", e.local(nat, zero, x, false)));
+    let outer = e.var(1);
+    let t = e.lam(nat, outer);
+    let t = e.local(nat, zero, t, false);
+    right.push(("let that is applied", e.app(t, &[zero])));
+    let t = e.lam(nat, x);
+    right.push(("function that is applied", e.app(t, &[zero])));
+    right.push(("small", nested_pairs(e, 300, zero)));
+    right.push(("large", nested_pairs(e, 1500, zero)));
+
+    let bad = make(e, nat, nat, zero, nat);
+    wrong.push(("wrong part of a pair", e.proj("Prod", 0, bad)));
+    let t = e.app(succ, &[nat]);
+    let t = make(e, nat, nat, zero, t);
+    wrong.push(("wrong part further in", e.proj("Prod", 0, t)));
+    let t = make(e, nats, nat, bad, zero);
+    let t = e.proj("Prod", 0, t);
+    wrong.push(("wrong part of a pair in a pair", e.proj("Prod", 0, t)));
+    let t = make(e, nat, nat, x, nat);
+    let t = e.proj("Prod", 0, t);
+    let t = e.app(succ, &[t]);
+    let t = e.lam(nat, t);
+    wrong.push(("wrong part beside a variable", e.app(t, &[zero])));
+    wrong.push(("field of no pair", e.proj("Prod", 0, zero)));
+    wrong.push(("field of another structure", e.proj("PLift", 0, point)));
+    wrong.push(("field that is missing", e.proj("Prod", 2, point)));
+    wrong.push(("field of another type", function));
+    wrong.push(("field applied to a wrong argument", e.app(function, &[nat])));
+    let t = e.proj("Prod", 1, both);
+    wrong.push(("field that is no function", e.app(t, &[zero])));
+    wrong.push((
+        "type that reads another field",
+        e.app(used, &[point, second]),
+    ));
+    wrong.push((
+        "type that reads the field of another pair",
+        e.app(used, &[point, foreign]),
+    ));
+    wrong.push(("wrong value of a let", e.local(nat, nat, zero, false)));
+    wrong.push(("wrong type of a let", e.local(zero, zero, zero, false)));
+    let t = e.local(nat, nat, first, false);
+    wrong.push(("wrong let that is applied", e.app(t, &[zero])));
+    wrong.push(("wrong argument that is dropped", e.app(first, &[nat])));
+    wrong.push(("small", nested_pairs(e, 300, nat)));
+    wrong.push(("large", nested_pairs(e, 1500, nat)));
+    (right, wrong)
+}
+
+/// Functions whose domains are applications: name, whether it is right, type and value. Each wrong domain has a type that
+/// looks right, or a value that is the wanted type.
+fn domains(e: &mut Export) -> Vec<(&'static str, bool, u64, u64)> {
+    let (nat, zero, succ) = (
+        e.constant("Nat", &[]),
+        e.constant("Nat.zero", &[]),
+        e.constant("Nat.succ", &[]),
+    );
+    let (one, two, eq) = (e.one, e.two(), e.constant("Eq", &[e.one]));
+    let (small, large, x) = (e.term("sort", num(one)), e.term("sort", num(two)), e.var(0));
+    // pick n = Nat and types n = Type, whatever n is.
+    let (ty, value) = (e.pi(nat, small), e.lam(nat, nat));
+    e.declare("def", "pick", ty, value);
+    let (ty, value) = (e.pi(nat, large), e.lam(nat, small));
+    e.declare("def", "types", ty, value);
+    let (pick, types) = (e.constant("pick", &[]), e.constant("types", &[]));
+    let (arrow, same) = (e.pi(nat, nat), e.lam(nat, x));
+    let mut out = Vec::new();
+    // Functions that take these and return 0.
+    let (bad_succ, no_type, no_type_x) =
+        (e.app(succ, &[nat]), e.app(succ, &[zero]), e.app(succ, &[x]));
+    let equations = [
+        [zero, zero],
+        [x, zero],
+        [zero, nat],
+        [x, nat],
+        [bad_succ, zero],
+    ]
+    .map(|[a, b]| e.app(eq, &[nat, a, b]));
+    for (name, good, domains) in [
+        ("equation", true, vec![equations[0]]),
+        ("open equation", true, vec![nat, equations[1]]),
+        ("wrong argument", false, vec![equations[2]]),
+        (
+            "wrong argument beside a variable",
+            false,
+            vec![nat, equations[3]],
+        ),
+        ("wrong argument further in", false, vec![equations[4]]),
+        ("no type", false, vec![no_type]),
+        ("no type beside a variable", false, vec![nat, no_type_x]),
+    ] {
+        let (ty, value) = domains
+            .iter()
+            .rev()
+            .fold((nat, zero), |(t, v), d| (e.pi(*d, t), e.lam(*d, v)));
+        out.push((name, good, ty, value));
+    }
+    let (picked, dropped, typed) = (
+        e.app(pick, &[zero]),
+        e.app(pick, &[nat]),
+        e.app(types, &[zero]),
+    );
+    out.push(("value is the type", true, arrow, e.lam(picked, x)));
+    let function = e.pi(typed, nat);
+    out.push(("universe", true, large, function));
+    out.push(("universe too small", false, small, function));
+    out.push((
+        "wrong argument that is dropped",
+        false,
+        arrow,
+        e.lam(dropped, x),
+    ));
+    out.push((
+        "wrong argument that is dropped, in the type",
+        false,
+        e.pi(dropped, nat),
+        same,
+    ));
+    out
+}
+
+/// `Parcel.mk : FamilyOf (let x := 0; x) -> Parcel`. The constructor, the premise of the recursor and its rule must agree
+/// on whether the let is a `have`. By Astra (OpenAI Codex), after a test of lojok.
+fn parcel(base: &Export, [field, minor, rule]: [bool; 3]) -> String {
+    let mut e = base.clone();
+    let (t, mk, rec) = (
+        e.name("", "Parcel"),
+        e.name("Parcel", "mk"),
+        e.name("Parcel", "rec"),
+    );
+    let (u, level) = e.universe();
+    let (nat, zero, sort) = (
+        e.constant("Nat", &[]),
+        e.constant("Nat.zero", &[]),
+        e.term("sort", num(e.one)),
+    );
+    let ty = e.pi(nat, sort);
+    let predicate = e.axiom("FamilyOf", ty);
+    let (family, ctor) = (e.constant("Parcel", &[]), e.constant("Parcel.mk", &[]));
+    let (x, f, motive) = (e.var(0), e.var(1), e.var(2));
+    let local = |e: &mut Export, have| {
+        let term = e.local(nat, zero, x, have);
+        e.app(predicate, &[term])
+    };
+    let [in_field, in_minor, in_rule] = [field, minor, rule].map(|have| local(&mut e, have));
+    let made = e.app(ctor, &[x]);
+    let made = e.app(f, &[made]);
+    let large = e.term("sort", num(level));
+    let target = e.pi(family, large);
+    let result = e.app(motive, &[x]);
+    let rest = e.pi(family, result);
+    let branch = e.pi(in_minor, made);
+    let rest = e.pi(branch, rest);
+    let rec_ty = e.pi(target, rest);
+    let body = e.app(f, &[x]);
+    let rhs = e.lam(in_rule, body);
+    let branch = e.pi(in_rule, made);
+    let rhs = e.lam(branch, rhs);
+    let rhs = e.lam(target, rhs);
+    let mk_ty = e.pi(in_field, family);
+    add_family(&mut e, [t, mk, rec, u], [sort, mk_ty, rec_ty, rhs], false);
+    e.text()
+}
+
+fn terms(path: &str, base: &Export, cases: &mut Vec<Case>) {
+    let probe = |good: bool, name: String, text: String| Case {
+        label: format!("{path}: {name}"),
+        good,
+        blame: (!good).then(|| "probe".to_string()),
+        text: Source::Text(text),
+    };
+    let deeper = |e: &mut Export, t: u64, depth: u32| {
+        let succ = e.constant("Nat.succ", &[]);
+        (0..depth).fold(t, |t, _| e.app(succ, &[t]))
+    };
+    let mut all = base.clone();
+    let nat = all.constant("Nat", &[]);
+    let (right, wrong) = arguments(&mut all);
+    let built = all.clone();
+    for (i, (_, t)) in right.iter().enumerate() {
+        for depth in [1, 2] {
+            let t = deeper(&mut all, *t, depth);
+            all.declare("def", &format!("probe{i}-{depth}"), nat, t);
+        }
+    }
+    cases.push(probe(true, "right arguments".into(), all.text()));
+    for (name, t) in wrong {
+        for depth in [1, 2] {
+            let mut e = built.clone();
+            let t = deeper(&mut e, t, depth);
+            e.declare("def", "probe", nat, t);
+            cases.push(probe(
+                false,
+                format!("argument, {name}, depth {depth}"),
+                e.text(),
+            ));
+        }
+    }
+    let mut built = base.clone();
+    for (name, good, ty, value) in domains(&mut built) {
+        let mut e = built.clone();
+        e.declare("def", "probe", ty, value);
+        cases.push(probe(good, format!("domain, {name}"), e.text()));
+    }
+    for bits in 0..8 {
+        let have = [bits & 4 > 0, bits & 2 > 0, bits & 1 > 0];
+        cases.push(Case {
+            label: format!("{path}: local binding, {have:?}"),
+            good: bits == 0 || bits == 7,
+            blame: None,
+            text: Source::Text(parcel(base, have)),
+        });
+    }
+}
+
+// ---- blocks: inductive types with something wrong in one place
+
+/// An export up to the block of one family, which can still be changed.
+struct Block {
+    e: Export,
+    block: Json,
+    bodies: HashMap<u64, Json>,
+}
+
+const PARTS: [&str; 3] = ["types", "ctors", "recs"];
+
+fn field_mut<'a>(v: &'a mut Json, key: &str) -> &'a mut Json {
+    let Map(m) = v else {
+        panic!("no object with {key}")
+    };
+    m.get_mut(key).unwrap_or_else(|| panic!("no {key}"))
+}
+fn list_mut<'a>(v: &'a mut Json, key: &str) -> &'a mut Vec<Json> {
+    let List(l) = field_mut(v, key) else {
+        panic!("{key} is no list")
+    };
+    l
+}
+
+impl Block {
+    /// `renamed` gives names of the file another last part.
+    fn new(rows: &[Json], family: &str, renamed: &[(&str, &str)]) -> Result<Block, String> {
+        let (mut names, mut head, mut bodies) = (HashMap::new(), Vec::new(), HashMap::new());
+        for row in rows {
+            let mut row = row.clone();
+            if let Some((id, parent, last)) = name_part(&row) {
+                let full = below(&names, parent, &last);
+                if let Some((_, new)) = renamed.iter().find(|(old, _)| *old == full) {
+                    *field_mut(field_mut(&mut row, "str"), "str") = Str(new.to_string());
+                }
+                names.insert(id, full);
+            }
+            if let (Some(id), Map(m)) = (row.id("ie"), &row) {
+                let mut m = m.clone();
+                m.remove("ie");
+                bodies.insert(id, Map(m));
+            }
+            if let Some(block) = row.get("inductive") {
+                let types = block.get("types").map(Json::list).unwrap_or_default();
+                if types
+                    .iter()
+                    .filter_map(|t| names.get(&t.id("name")?))
+                    .any(|n| n == family)
+                {
+                    return Ok(Block {
+                        e: Export::new(&head)?,
+                        block: block.clone(),
+                        bodies,
+                    });
+                }
+            }
+            head.push(row);
+        }
+        Err(format!("the export has no inductive type {family}"))
+    }
+
+    /// `root` with the closed term `old` replaced by `new`, whose variables are those in scope where `old` stands.
+    fn swap(&mut self, root: u64, done: &mut HashMap<u64, u64>) -> u64 {
+        if let Some(t) = done.get(&root) {
+            return *t;
+        }
+        let mut out = root;
+        if let Some(Map(body)) = self.bodies.get(&root).cloned() {
+            let (kind, mut data) = body.into_iter().next().expect("a term has a kind");
+            let mut changed = false;
+            let children: &[&str] = match kind.as_str() {
+                "app" => &["fn", "arg"],
+                "lam" | "forallE" => &["type", "body"],
+                "letE" => &["type", "value", "body"],
+                "proj" => &["struct"],
+                _ => &[],
+            };
+            for key in children {
+                let old = data.id(key).expect("a term has its parts");
+                let new = self.swap(old, done);
+                if new != old {
+                    *field_mut(&mut data, key) = num(new);
+                    changed = true;
+                }
+            }
+            if changed {
+                out = self.e.term(&kind, data.clone());
+                self.bodies.insert(out, map([(kind.as_str(), data)]));
+            }
+        }
+        done.insert(root, out);
+        out
+    }
+
+    fn put(&mut self, old: u64, new: u64, parts: &[&str], only: Option<u64>) {
+        let mut block = self.block.clone();
+        let mut done = HashMap::from([(old, new)]);
+        for part in parts {
+            for d in list_mut(&mut block, part) {
+                if only.is_some_and(|id| d.id("name") != Some(id)) {
+                    continue;
+                }
+                let ty = d.id("type").expect("a declaration has a type");
+                *field_mut(d, "type") = num(self.swap(ty, &mut done));
+                if *part == "recs" {
+                    for rule in list_mut(d, "rules") {
+                        let rhs = rule.id("rhs").expect("a rule has a right side");
+                        *field_mut(rule, "rhs") = num(self.swap(rhs, &mut done));
+                    }
+                }
+            }
+        }
+        self.block = block;
+    }
+
+    /// Zero, for anyone who does not look at `value`.
+    fn ignore(&mut self, ty: u64, value: u64) -> u64 {
+        let zero = self.e.constant("Nat.zero", &[]);
+        let f = self.e.lam(ty, zero);
+        self.e.app(f, &[value])
+    }
+
+    /// A value of the family that its constructor makes from 0.
+    fn made(&mut self, family: &str, maker: &str) -> u64 {
+        let (family, maker) = (self.e.constant(family, &[]), self.e.constant(maker, &[]));
+        let zero = self.e.constant("Nat.zero", &[]);
+        let value = self.e.app(maker, &[zero]);
+        self.ignore(family, value)
+    }
+
+    /// What this case puts in the place of the marker.
+    fn term(&mut self, case: &str, family: &str) -> u64 {
+        let one = self.e.one;
+        let (nat, zero, x) = (
+            self.e.constant("Nat", &[]),
+            self.e.constant("Nat.zero", &[]),
+            self.e.var(0),
+        );
+        match case {
+            "earlier-field" => x,
+            "field-before" => self.e.var(1),
+            "ill-typed-field" => {
+                let succ = self.e.constant("Nat.succ", &[]);
+                self.e.app(succ, &[nat])
+            }
+            "hidden-in-field" | "ill-typed-key" | "ill-typed-default" | "ill-typed-parameter" => {
+                self.ignore(nat, nat)
+            }
+            "undeclared-level" => {
+                // The parameter `u` belongs to the recursors only.
+                let level = self.e.universe().1;
+                let s = self.e.term("sort", num(level));
+                let (ty, value) = (self.e.pi(s, s), self.e.lam(s, x));
+                self.ignore(ty, value)
+            }
+            "own-value" => {
+                let t = self.e.constant("Chain", &[]);
+                self.ignore(t, x)
+            }
+            "other-value" => {
+                let t = self.e.constant("Lower", &[]);
+                self.ignore(t, x)
+            }
+            "own-projection" => self.e.proj("Chain", 0, x),
+            "other-projection" => self.e.proj("Lower", 0, x),
+            "nested-value" => {
+                let (list, nest) = (self.e.constant("List", &[0]), self.e.constant("Nest", &[]));
+                let t = self.e.app(list, &[nest]);
+                self.ignore(t, x)
+            }
+            "nested-length" => {
+                let (size, nest) = (self.e.constant("size", &[]), self.e.constant("Nest", &[]));
+                self.e.app(size, &[nest, x])
+            }
+            "own-constructor" => self.made("Pair", "Pair.one"),
+            "constructor-in-key" => self.made("Keyed", "Keyed.leaf"),
+            "other-constructor" => self.made("Lower", "Lower.mk"),
+            "one-value" => {
+                // Well typed only if the last two fields t and u are equal:
+                // fun (F : Right -> Type) (y : F u) => (fun (_ : F t) => 0) y
+                let (t, sort) = (self.e.constant("Right", &[]), self.e.term("sort", num(one)));
+                let dom = self.e.pi(t, sort);
+                let (v1, v3) = (self.e.var(1), self.e.var(3));
+                let inner = self.e.app(v1, &[v3]);
+                let inner = self.e.lam(inner, zero);
+                let inner = self.e.app(inner, &[x]);
+                let y = self.e.app(x, &[v1]);
+                let (ty, value) = (self.e.pi(y, nat), self.e.lam(y, inner));
+                let (ty, value) = (self.e.pi(dom, ty), self.e.lam(dom, value));
+                self.ignore(ty, value)
+            }
+            "ill-typed-recursor" => {
+                // Lean leaves out `optParam` by its name, whatever that is here. The file calls this one `changed`.
+                let (wrapper, marker) = (
+                    self.e.constant("optParam", &[one]),
+                    self.e.constant("marker", &[]),
+                );
+                let wrapped = self.e.app(wrapper, &[nat, marker]);
+                self.put(wrapped, nat, &["recs"], None);
+                zero
+            }
+            "wrong-result" => {
+                let right = self.e.constant("Right", &[]);
+                let two = self.e.ids["Left.two"];
+                let ctors = list_mut(&mut self.block, "ctors");
+                let ctor = ctors
+                    .iter_mut()
+                    .find(|c| c.id("name") == Some(two))
+                    .expect("Left.two is there");
+                *field_mut(ctor, "type") = num(right);
+                zero
+            }
+            "wrong-number-of-fields" => {
+                let fields = field_mut(&mut list_mut(&mut self.block, "ctors")[0], "numFields");
+                *fields = num(fields.int().expect("a number of fields") + 1);
+                zero
+            }
+            "family" | "nothing-negative" | "nothing-held" | "index" => nat,
+            "family-in-itself" => self.e.constant("Fam", &[]),
+            "family-after" => self.e.constant("Right", &[]),
+            "family-before" => self.e.constant("Left", &[]),
+            "negative" | "negative-twice" | "held" => {
+                // The type is a recursive one then, whatever else is wrong.
+                for ty in list_mut(&mut self.block, "types") {
+                    *field_mut(ty, "isRec") = Json::Bool(true);
+                }
+                self.e.constant(family, &[])
+            }
+            "family-in-index" => {
+                let at = self.e.constant("At", &[]);
+                self.e.app(at, &[nat])
+            }
+            "small-field" => self.e.term("sort", num(0)),
+            "large-field" => self.e.term("sort", num(one)),
+            _ => zero,
+        }
+    }
+}
+
+/// Case, family, marker, where to put another term, and whether Lean accepts. (Lean 4.37 accepts `constructor-in-key`
+/// too, since it checks the parameters of a nested occurrence only when the constructors are there.)
+const BLOCKS: [(&str, &str, &str, &[&str], bool); 42] = [
+    ("earlier-field", "Plain", "marker", &PARTS, true),
+    ("closed", "Plain", "marker", &PARTS, true),
+    ("ill-typed-field", "Plain", "marker", &PARTS, false),
+    ("hidden-in-field", "Plain", "marker", &PARTS, false),
+    ("undeclared-level", "Plain", "marker", &PARTS, false),
+    ("other-recursor", "Plain", "marker", &["recs"], false),
+    ("field-before", "Chain", "marker", &PARTS, true),
+    ("own-value", "Chain", "marker", &PARTS, true),
+    ("own-projection", "Chain", "marker", &PARTS, false),
+    ("nested-value", "Nest", "marker", &PARTS, true),
+    ("nested-length", "Nest", "marker", &PARTS, false),
+    ("own-constructor", "Pair", "marker", &PARTS, false),
+    ("ill-typed-key", "Keyed", "marker", &PARTS, false),
+    ("constructor-in-key", "Keyed", "marker", &PARTS, false),
+    ("key", "Keyed", "marker", &PARTS, true),
+    ("other-constructor", "Upper", "marker", &PARTS, false),
+    ("other-projection", "Upper", "marker", &PARTS, false),
+    ("other-value", "Upper", "marker", &PARTS, true),
+    ("one-value", "Left", "marker", &PARTS, false),
+    ("default", "Given", "marker", &PARTS, true),
+    ("ill-typed-default", "Given", "marker", &PARTS, false),
+    ("wrapper", "Wrapped", "marker", &PARTS, true),
+    ("ill-typed-recursor", "Wrapped", "marker", &PARTS, false),
+    ("family", "Fam", "Marker", &["types"], true),
+    ("ill-typed-family", "Fam", "Marker", &["types"], false),
+    ("family-in-itself", "Fam", "Marker", &["types"], false),
+    ("family-after", "Left", "Marker", &["types"], false),
+    ("family-before", "Right", "Marker", &["types"], false),
+    ("parameter", "Index", "marker", &PARTS, true),
+    ("ill-typed-parameter", "Index", "marker", &PARTS, false),
+    ("nothing-negative", "Under", "Marker", &PARTS, true),
+    ("negative", "Under", "Marker", &PARTS, false),
+    ("negative-twice", "Deep", "Marker", &PARTS, false),
+    ("nothing-held", "Held", "Marker", &PARTS, true),
+    ("held", "Held", "Marker", &PARTS, false),
+    ("index", "At", "Marker", &PARTS, true),
+    ("family-in-index", "At", "Marker", &PARTS, false),
+    ("small-field", "Small", "Marker", &PARTS, true),
+    ("large-field", "Small", "Marker", &PARTS, false),
+    ("right-result", "Left", "marker", &PARTS, true),
+    ("wrong-result", "Left", "marker", &PARTS, false),
+    ("wrong-number-of-fields", "Plain", "marker", &PARTS, false),
+];
+
+fn blocks(path: &str, rows: &[Json], cases: &mut Vec<Case>) -> Result<(), String> {
+    for (case, family, marker, parts, good) in BLOCKS {
+        let renamed: &[_] = if case == "ill-typed-recursor" {
+            &[("optParam", "replaced"), ("changed", "optParam")]
+        } else {
+            &[]
+        };
+        let mut b = Block::new(rows, family, renamed)?;
+        let new = b.term(case, family);
+        let old = b.e.constant(marker, &[]);
+        let only = (parts == ["types"]).then(|| b.e.ids[family]);
+        b.put(old, new, parts, only);
+        let block = map([("inductive", b.block.clone())]);
+        b.e.row(&block);
+        cases.push(Case {
+            label: format!("{path}: {case}"),
+            good,
+            blame: None,
+            text: Source::Text(b.e.text()),
+        });
+    }
+    Ok(())
+}
+
+// ---- nested: long function types whose universe a kernel may work out in the middle of something else
+
+#[derive(Clone, Copy, Debug)]
+struct Chain {
+    length: u32,
+    inside: u64,
+    outside: u64,
+    place: &'static str,
+    good: bool,
+}
+
+/// By Astra (OpenAI Codex). A comparison of two arguments of ignoreArg may be given up inside the chain. The sorts seen
+/// there must not change the sort of the function type around it. In every place the result lives in Sort (outside + 1).
+fn chain(c: Chain) -> String {
+    let mut out = String::from("{\"meta\":{\"format\":{\"version\":\"3.2.0\"}}}\n");
+    let mut next = 0;
+    let mut row = |body: String| {
+        writeln!(out, "{{{body}}}").expect("a String takes all");
+    };
+    for (i, name) in ["ignoreArg", "witness", "outer"].iter().enumerate() {
+        row(format!(
+            "\"in\":{},\"str\":{{\"pre\":0,\"str\":\"{name}\"}}",
+            i + 1
+        ));
+    }
+    (1..5).for_each(|i| row(format!("\"il\":{i},\"succ\":{}", i - 1)));
+    let mut term = |kind: &str, body: String| {
+        row(format!("\"ie\":{next},\"{kind}\":{body}"));
+        next += 1;
+        next - 1
+    };
+    let binder = |ty: u64, body: u64| {
+        format!("{{\"binderInfo\":\"default\",\"body\":{body},\"name\":0,\"type\":{ty}}}")
+    };
+    let local = |ty: u64, value: u64, body: u64| {
+        format!("{{\"body\":{body},\"name\":0,\"nondep\":true,\"type\":{ty},\"value\":{value}}}")
+    };
+    let sorts = [0, 1, 2, 3, 4].map(|i| term("sort", i.to_string()));
+    let (prop, one) = (sorts[0], sorts[1]);
+    let (arg, ty) = (sorts[c.inside as usize], sorts[c.inside as usize + 1]);
+    // ignoreArg takes a type and always returns Prop. The let delays the chain.
+    let ignore_ty = term("forallE", binder(ty, one));
+    let ignore_value = term("lam", binder(ty, prop));
+    let ignore = term("const", "{\"name\":1,\"us\":[]}".into());
+    let mut body = arg;
+    for _ in 0..c.length {
+        let step = term("forallE", binder(arg, arg));
+        body = term("forallE", binder(step, body));
+    }
+    let delayed = term("letE", local(one, prop, body));
+    let witness_ty = term("app", format!("{{\"arg\":{delayed},\"fn\":{ignore}}}"));
+    let witness = term("const", "{\"name\":2,\"us\":[]}".into());
+    // Checking witness against ignoreArg arg starts the comparison.
+    let wanted = term("app", format!("{{\"arg\":{arg},\"fn\":{ignore}}}"));
+    let mut tail = term("letE", local(wanted, witness, prop));
+    if c.place == "nested" {
+        tail = term("forallE", binder(prop, tail));
+    }
+    if c.place != "tail" {
+        tail = term("forallE", binder(tail, prop));
+    }
+    let outer = term("forallE", binder(sorts[c.outside as usize], tail));
+    let outer_ty = sorts[1 + if c.good { c.outside } else { c.inside } as usize];
+    let def = |name: u64, ty: u64, value: u64| {
+        format!(
+            "\"def\":{{\"all\":[{name}],\"hints\":\"opaque\",\"levelParams\":[],\"name\":{name},\"safety\":\"safe\",\"type\":{ty},\"value\":{value}}}"
+        )
+    };
+    row(def(1, ignore_ty, ignore_value));
+    row(format!(
+        "\"axiom\":{{\"isUnsafe\":false,\"levelParams\":[],\"name\":2,\"type\":{witness_ty}}}"
+    ));
+    row(def(3, outer_ty, outer));
+    out
+}
+
+fn chains() -> Vec<Case> {
+    let mut out = Vec::new();
+    for length in [
+        16, 4086, 4089, 4090, 4091, 4092, 4093, 4094, 4095, 4096, 4097, 4900,
+    ] {
+        for (inside, outside) in [(0, 1), (1, 0), (0, 3), (3, 1)] {
+            for place in ["tail", "domain", "nested"] {
+                for good in [true, false] {
+                    let c = Chain {
+                        length,
+                        inside,
+                        outside,
+                        place,
+                        good,
+                    };
+                    let blame = (!good).then(|| "outer".to_string());
+                    out.push(Case {
+                        label: format!("{c:?}"),
+                        good,
+                        blame,
+                        text: Source::Chain(c),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
 // ---- Running a checker
 
 /// From rats-script: nothing is complete unless each thing asked for was reported and is as it should be.
@@ -931,6 +1716,8 @@ struct Options {
     limit: Duration,
     declines: bool,
     keep: Option<PathBuf>,
+    /// What the checker says when it rejects a declaration, with {} for its name.
+    says: Option<String>,
     checker: Vec<String>,
 }
 
@@ -938,21 +1725,31 @@ struct Options {
 enum Verdict {
     Accept,
     Reject,
+    /// It rejected the file, but did not name the declaration that is wrong.
+    Elsewhere,
     Decline,
     /// It crashed, or ended with another code.
     Crash,
     Timeout,
 }
 
-fn judge(o: &Options, file: &Path, extra: Option<&(String, String)>) -> io::Result<Verdict> {
+fn judge(
+    o: &Options,
+    file: &Path,
+    out: &Path,
+    blame: Option<&str>,
+    extra: Option<&(String, String)>,
+) -> io::Result<Verdict> {
     let args = o.checker[1..]
         .iter()
         .map(|a| a.replace("{}", &file.to_string_lossy()));
+    let blame = blame.and_then(|b| Some(o.says.as_ref()?.replace("{}", b)));
+    let output = fs::File::create(out)?;
     let mut cmd = Command::new(&o.checker[0]);
     cmd.args(args)
         .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null());
+        .stdout(output.try_clone()?)
+        .stderr(output);
     if let Some((k, v)) = extra {
         cmd.env(k, v);
     }
@@ -962,7 +1759,12 @@ fn judge(o: &Options, file: &Path, extra: Option<&(String, String)>) -> io::Resu
         if let Some(status) = child.try_wait()? {
             return Ok(match status.code() {
                 Some(0) => Verdict::Accept,
-                Some(1) => Verdict::Reject,
+                Some(1) => match &blame {
+                    Some(b) if !String::from_utf8_lossy(&fs::read(out)?).contains(b) => {
+                        Verdict::Elsewhere
+                    }
+                    _ => Verdict::Reject,
+                },
                 Some(2) => Verdict::Decline,
                 _ => Verdict::Crash,
             });
@@ -1015,6 +1817,7 @@ fn check(o: &Options, cases: &[Case], base: Option<&Export>) -> io::Result<bool>
             let text = match &case.text {
                 Source::File(_) => None,
                 Source::Text(t) => Some(t.clone()),
+                Source::Chain(c) => Some(chain(*c)),
                 Source::Claims(claims) => {
                     let mut e = base.expect("claims come with a base").clone();
                     claims
@@ -1033,7 +1836,13 @@ fn check(o: &Options, cases: &[Case], base: Option<&Export>) -> io::Result<bool>
                 fs::write(file, t)?;
             }
             for (r, extra) in runs.iter().enumerate() {
-                let v = judge(o, file, *extra)?;
+                let v = judge(
+                    o,
+                    file,
+                    &folder.0.join(format!("{worker}.out")),
+                    case.blame.as_deref(),
+                    *extra,
+                )?;
                 let want = if case.good {
                     Verdict::Accept
                 } else {
@@ -1112,7 +1921,7 @@ fn rows(path: &str) -> Result<Vec<Json>, String> {
 fn run() -> Result<bool, String> {
     let args: Vec<String> = env::args().skip(1).collect();
     let usage = || {
-        "usage: lean_checks suite|names|numerals [OPTIONS] PATH... -- CHECKER ARGS {}".to_string()
+        "usage: lean_checks suite|names|terms|blocks|nested|numerals [OPTIONS] [PATH...] -- CHECKER ARGS {}".to_string()
     };
     let split = args.iter().position(|a| a == "--").ok_or_else(usage)?;
     let checker = args[split + 1..].to_vec();
@@ -1125,6 +1934,7 @@ fn run() -> Result<bool, String> {
         limit: Duration::from_secs(60),
         declines: false,
         keep: None,
+        says: None,
         checker,
     };
     let (mut paths, mut rest) = (Vec::new(), args[..split].iter());
@@ -1149,11 +1959,12 @@ fn run() -> Result<bool, String> {
             }
             "--declines" => o.declines = true,
             "--keep" => o.keep = Some(value()?.into()),
+            "--says" => o.says = Some(value()?),
             _ if a.starts_with("--") => return Err(format!("unknown option {a}")),
             _ => paths.push(a.clone()),
         }
     }
-    if paths.len() < 2 {
+    if paths.is_empty() || (paths.len() == 1) != (paths[0] == "nested") {
         return Err(usage());
     }
     let (mut cases, mut base) = (Vec::new(), None);
@@ -1173,6 +1984,7 @@ fn run() -> Result<bool, String> {
                 cases.push(Case {
                     label: format!("{path} unchanged"),
                     good: true,
+                    blame: None,
                     text: Source::Text(e.text()),
                 });
                 for marker in MARKERS.iter().chain(&["someParam"]) {
@@ -1188,12 +2000,24 @@ fn run() -> Result<bool, String> {
                         cases.push(Case {
                             label,
                             good: false,
+                            blame: None,
                             text: Source::Text(marked(&e, marker, strip)),
                         });
                     }
                 }
             }
         }
+        "terms" => {
+            for path in &paths[1..] {
+                terms(path, &Export::new(&rows(path)?)?, &mut cases);
+            }
+        }
+        "blocks" => {
+            for path in &paths[1..] {
+                blocks(path, &rows(path)?, &mut cases)?;
+            }
+        }
+        "nested" => cases = chains(),
         "numerals" => {
             let text = fs::read_to_string(&paths[1]).map_err(|e| format!("{}: {e}", paths[1]))?;
             let mut wanted: Vec<String> = OPERATIONS.iter().map(|o| format!("Nat.{o}")).collect();
@@ -1217,12 +2041,14 @@ fn run() -> Result<bool, String> {
             cases.push(Case {
                 label: "all right claims".into(),
                 good: true,
+                blame: None,
                 text: Source::Claims(right.clone()),
             });
             for (good, claims) in [(true, right), (false, wrong)] {
                 cases.extend(claims.into_iter().map(|c| Case {
                     label: format!("{c:?}"),
                     good,
+                    blame: None,
                     text: Source::Claims(vec![c]),
                 }));
             }

@@ -177,21 +177,26 @@ The tests exercise the matching behavior. The six Rox rules on
 
 [lean_checks.rs](scripts/lean_checks.rs) gives a checker files that it must
 accept or refuse, and ends with 0 only if each was judged as it should be.
-It has three parts: a folder of `good` and `bad` exports, names that a kernel
-knows but the file declares otherwise, and built-in operations with their
-operands written in every way.
+Its parts are a folder of `good` and `bad` exports, names that a kernel knows
+but the file declares otherwise, wrong arguments, domains and local bindings,
+inductive types with something wrong in one place, long function types, and
+built-in operations with their operands written in every way. With `--says` the
+checker must also name the declaration that is wrong.
 
 ```sh
 rustc --edition=2024 -O scripts/lean_checks.rs -o target/lean-checks
 target/lean-checks names init37.ndjson init38.ndjson -- ./checker {}
+target/lean-checks terms init37.ndjson init38.ndjson -- ./checker {}
+target/lean-checks blocks blocks37.ndjson blocks38.ndjson -- ./checker {}
+target/lean-checks nested -- ./checker {}
 target/lean-checks numerals Init.ndjson -- ./checker {}
 target/lean-checks suite tests -- ./checker {}
 ```
 
 The checker must exit with 0 to accept, 1 to reject and 2 to decline. The
-exports come from lean4export and are not in this repository. The first
-two parts replace Python tests of
-[BLean](https://github.com/querygraph/blean). As a control, try `true {}`
+exports come from lean4export and are not in this repository. The
+small ones are in `tests/data` of [BLean](https://github.com/querygraph/blean),
+whose Python tests this script replaces. As a control, try `true {}`
 and `false {}` as the checker: both must fail. Nothing in the script is
 proved.
 
