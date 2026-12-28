@@ -50,7 +50,8 @@ The [tests](tests/flow.rs) enumerate all 16 sets of transfer flags.
 
 ## Run the checks
 
-`make test` needs Rust with edition 2024 support and Python 3.11 or later.
+`make test` needs Rust with edition 2024 support. All checkers and tests
+in this workspace run through Cargo. The Makefile groups the commands.
 The proof targets also need Docker, [Rat](https://github.com/querygraph/rat)
 and [Rox](https://github.com/querygraph/rox). Put both commands on `PATH`,
 or set `ROX` to the binary. Run `rat setup` and `rox setup` for the first
@@ -69,8 +70,8 @@ For a single library, use a new output file. The saved-report check reads
 the manifest and source again. Only the first command invokes the prover.
 
 ```sh
-python3 tools/check-rox.py --crate crates/layout --out layout.json
-python3 tools/check-rox.py --crate crates/layout --read layout.json
+cargo run --locked --bin check-rox -- --crate crates/layout --out layout.json
+cargo run --locked --bin check-rox -- --crate crates/layout --read layout.json
 ```
 
 ## What the results cover
@@ -79,7 +80,7 @@ python3 tools/check-rox.py --crate crates/layout --read layout.json
    [rat.lock](rat.lock). Rat 0.3.0 marks Rust roots with the `io` capability
    even when the library performs no I/O. The workspace grants no
    `unproved` capability.
-2. [Rox](tools/check-rox.py) reads `//@ ensures` rules. The checker requires
+2. [Rox](tools/check-rox.rs) reads `//@ ensures` rules. The checker requires
    safety, absence of panics, termination and all rules for every function
    on x86-64 Linux. It verifies source and manifest hashes, prover identity,
    locations and agreement with the portable verdicts. Any refused clause
@@ -107,7 +108,7 @@ the reusable implementations, contracts, probes and counterexamples here.
 For a new member add `crates/<name>` to both workspaces. Use matching
 versions and a shared Rust source for Cargo and Rat. Add its native tests,
 direct goals, a failing control and an inventory in
-[tests/test_rox.py](tests/test_rox.py). Run `make check` before advancing
+[tools/rox-tests.rs](tools/rox-tests.rs). Run `make check` before advancing
 a consumer pin.
 
 [Apache-2.0](LICENSE) · [Origins](NOTICE)

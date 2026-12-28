@@ -1,4 +1,3 @@
-PYTHON ?= python3
 ROX ?= rox
 export ROX
 
@@ -7,7 +6,6 @@ export ROX
 
 test:
 	cargo test --workspace --locked
-	$(PYTHON) -m unittest discover -s tests -p 'test_*.py'
 
 lint:
 	cargo fmt --all --check
@@ -18,10 +16,10 @@ prove: test
 	cargo test --locked --test rattle -- --ignored --nocapture --test-threads=1
 
 rox:
-	$(PYTHON) tools/check-rox.py
+	cargo run --quiet --locked --bin check-rox
 
 controls:
-	RATS_LIVE_ROX=1 $(PYTHON) -m unittest discover -s tests -p 'test_rox.py' -k LiveControls -v
+	cargo test --locked --bin check-rox -- --ignored --nocapture --test-threads=1
 
 compatibility:
 	cargo test --locked --test compatibility -- --ignored --nocapture --test-threads=1
