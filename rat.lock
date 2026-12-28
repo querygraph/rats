@@ -1,8 +1,8 @@
 # rat writes this file. Commit it, and don't edit it.
 format = 1
 rattle = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
-inputs = "1fdd0b106c7eb68079fe18f8039b9f79"
-members = ["rats_flow", "rats_layout"]
+inputs = "a3b479ff3e20dd079c3ab4e5ece642ea"
+members = ["rats_flow", "rats_layout", "rats_script"]
 
 [[package]]
 name = "rats_flow"
@@ -15,5 +15,12 @@ caps = ["io"]
 name = "rats_layout"
 version = "0.1.0"
 source = "path:crates/layout"
+root = "src/lib.rs"
+caps = ["io"]
+
+[[package]]
+name = "rats_script"
+version = "0.1.0"
+source = "path:crates/script"
 root = "src/lib.rs"
 caps = ["io"]

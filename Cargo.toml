@@ -1,6 +1,6 @@
 [workspace]
-members = ["crates/flow", "crates/layout"]
-default-members = [".", "crates/flow", "crates/layout"]
+members = ["crates/flow", "crates/layout", "crates/script"]
+default-members = [".", "crates/flow", "crates/layout", "crates/script"]
 resolver = "3"
 
 # The checker and tests stay out of the libraries used by Box and Lux.
@@ -14,10 +14,15 @@ publish = false
 name = "check-rox"
 path = "tools/check-rox.rs"
 
+[[test]]
+name = "den_script"
+path = "scripts/tests/den.rs"
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 proc-macro2 = { version = "1", features = ["span-locations"] }
+rats-script = { path = "crates/script" }
 serde_json = "1"
 sha2 = "0.10"
 syn = { version = "2", features = ["full"] }

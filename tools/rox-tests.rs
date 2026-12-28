@@ -77,6 +77,28 @@ fn partial_success_cannot_stand_for_the_whole_crate() {
 }
 
 #[test]
+fn repeating_a_proved_rule_cannot_cover_a_missing_one() {
+    let (mut input, mut report) = fixture();
+    input.source.insert_str(0, "//@ ensures bit ==> result\n");
+    report["sources"]["lib.rs"] = json!(sha(&input.source));
+    let row = &mut report["functions"][0];
+    row["line"] = json!(3);
+    row["rules"] = json!([
+        {"text":"ensures bit ==> result","line":1,"proved":"yes"},
+        {"text":"ensures result == bit","line":2,"proved":"yes"}
+    ]);
+    let portable = &mut report["verdicts"]["functions"][0];
+    portable["line"] = json!(3);
+    portable["asked"].as_array_mut().unwrap().insert(
+        3,
+        json!({"text":"ensures bit ==> result", "verdict":"proved"}),
+    );
+    input.verify(&report).unwrap();
+    report["functions"][0]["rules"][1] = report["functions"][0]["rules"][0].clone();
+    assert!(input.verify(&report).is_err());
+}
+
+#[test]
 fn single_file_and_crate_reports_are_distinct() {
     let (mut input, mut report) = fixture();
     input.path = PathBuf::from("lib.rs");
@@ -187,6 +209,7 @@ fn rule_inventory_changes_need_review() {
             .map(|c| (c.name.as_str(), c.rules.len()))
             .collect::<Vec<_>>();
         let expected = match path.file_name().unwrap().to_str().unwrap() {
+            "script" => (vec![("complete", 2), ("accept", 2), ("advance", 2)], 0, 3),
             "flow" => (
                 vec![
                     ("sequence", 2),

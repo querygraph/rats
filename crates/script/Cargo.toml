@@ -1,0 +1,11 @@
+[package]
+name = "rats-script"
+version = "0.1.0"
+description = "Check evidence for a Rats script one step at a time"
+license = "Apache-2.0"
+repository = "https://github.com/querygraph/rats"
+edition = "2024"
+publish = false
+
+[lints.rust]
+unsafe_code = "forbid"

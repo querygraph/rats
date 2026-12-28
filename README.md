@@ -8,9 +8,10 @@ and Rox all read the same `src/lib.rs` in that library.
 | --- | --- | --- | ---: | ---: | ---: |
 | [rats-layout](crates/layout/src/lib.rs) | `rats_layout` | Box and Lux | 5 | 16 | 17 |
 | [rats-flow](crates/flow/src/lib.rs) | `rats_flow` | Lux | 4 | 7 | 15 |
+| [rats-script](crates/script/src/lib.rs) | `rats_script` | The shared Rox checker | 3 | 6 | 3 |
 
 Use `rats-` for every Cargo package in this dialect. Rat uses underscores
-in package names. The root `rats-checks` package only runs tests. All
+in package names. The root `rats-checks` package hosts the checker and tests. All
 packages have `publish = false`. Use the Git repository while the design
 settles. The Cargo names above are also the planned crates.io names.
 
@@ -48,6 +49,23 @@ The first statement returns, so the second cannot restore fallthrough.
 A switch consumes a break and passes a continue to the enclosing loop.
 The [tests](tests/flow.rs) enumerate all 16 sets of transfer flags.
 
+## Decide whether evidence is complete
+
+```rust
+use rats_script::{accept, advance, complete};
+
+let missing = complete(2, 1, 1); // requested, reported, matched and proved
+let partial = accept(true, true, true, missing);
+assert!(!partial);
+assert!(!advance(partial, true)); // a later success cannot erase a failure
+```
+
+The [Rust host](tools/check-rox.rs) parses the source with `syn`. It matches
+each clause by position, line, wording and proof status before counting it.
+The small `rats-script` library uses those counts and the three safety
+results to decide whether to accept a function. The host and that library
+are tested separately, including a mutation that accepts too few proofs.
+
 ## Run the checks
 
 `make test` needs Rust with edition 2024 support. All checkers and tests
@@ -64,6 +82,8 @@ make rox            # fresh whole-crate checks with termination
 make controls       # Rox must catch a refused rule and a wrong shift
 make compatibility  # isolated Rust feature probes, recorded in target/rattle.json
 make check          # all of the above plus rustfmt and Clippy
+make den            # independent round trip in a temporary, signed local Den
+make den-script     # fetch and check a single script with a script-aware Rat
 ```
 
 For a single library, use a new output file. The saved-report check reads
@@ -90,12 +110,58 @@ cargo run --locked --bin check-rox -- --crate crates/layout --read layout.json
    These totality and result proofs use the stated preconditions. For
    example, the direct span proof assumes a valid nonempty span and a
    count below the width. Rox separately checks the invalid-span guard.
-   Mutating the shift boundary or letting a skipped statement run must
-   fail the named goal. A build failure cannot satisfy those controls.
+   Mutating the shift boundary, letting a skipped statement run, or
+   accepting a partial rule set must fail the named goal. A build failure
+   cannot satisfy those controls.
 
 The proofs cover the functions in the table. The host compilers, proof
 generators, command runners and the correspondence between Rust and its
 translation have separate trust boundaries.
+
+## Use a local Den
+
+[The Den test](tests/den.rs) creates an empty directory and a temporary
+identity. Rat proves the three libraries, the local Den rechecks them,
+and a fresh client resolves exact versions against the signed index.
+It compares the installed files with the workspace and proves and runs
+[a Rust client](tests/den/client.rs) using all three libraries. Finally
+it rebuilds `check-rox` with the installed `rats-script` source and
+rechecks the installed libraries. No public registry credentials are
+needed.
+
+This route uses Rat library packages with Rust roots. The Den supplies
+the checked Rust, proof inputs and notices. The checkout supplies Cargo
+manifests and the native host that reads files and runs processes.
+Rat's `io` grant for these Rust roots is confined to the temporary client.
+
+## Use a script from the Den
+
+[proof_set.rs](scripts/proof_set.rs) is one Rust file. It checks whether
+each requested proof name occurs exactly once in the results. Order can
+change. A duplicate, a missing name, an extra name or an empty request
+fails the check.
+
+```sh
+mkdir -p target
+rustc --edition=2024 scripts/proof_set.rs -o target/proof-set
+target/proof-set rats_layout rats_flow -- rats_flow rats_layout  # complete
+target/proof-set rats_layout rats_flow -- rats_flow rats_flow    # incomplete
+```
+
+`make den-script` needs a Rat build with `rat den script` and `rat script`
+(tested with the development build `714cb76`). With no `RAT_DEN` set,
+the [Rust test](scripts/tests/den.rs)
+stages `proof_set@0.1.0` in a temporary Den. Set `RAT_DEN` and `RAT_DEN_KEY`
+to read from a configured Den that already has the script. The test only
+writes to its own temporary directory.
+
+Rat fetches source. The client checks the signed release, dialect,
+digest, and exact bytes against this checkout before it runs anything.
+It then checks the script with Rattle and exercises a complete and an
+incomplete input. Set both `RATS_EXPECTED` and `RATS_PROVED` to newline-
+separated names to check a real run. The signature binds the source.
+The tests exercise the matching behavior. The six Rox rules on
+`rats-script` cover the separate library used by the evidence checker.
 
 ## Use the source
 

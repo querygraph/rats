@@ -1,7 +1,7 @@
 ROX ?= rox
 export ROX
 
-.PHONY: test lint prove rox controls compatibility check
+.PHONY: test lint prove rox controls compatibility den den-script check
 .NOTPARALLEL:
 
 test:
@@ -23,5 +23,11 @@ controls:
 
 compatibility:
 	cargo test --locked --test compatibility -- --ignored --nocapture --test-threads=1
+
+den:
+	cargo test --locked --test den -- --ignored --nocapture --test-threads=1
+
+den-script:
+	cargo test --locked --test den_script -- --ignored --nocapture --test-threads=1
 
 check: lint prove rox controls compatibility

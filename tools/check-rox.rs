@@ -49,8 +49,10 @@ fn sha(data: &str) -> String {
 fn members() -> Result<Vec<PathBuf>> {
     let rat: toml::Value = toml::from_str(&fs::read_to_string(Path::new(ROOT).join("rat.toml"))?)?;
     let mut paths = Vec::new();
-    for member in rat["workspace"]["members"]
-        .as_array()
+    for member in rat
+        .get("workspace")
+        .and_then(|w| w.get("members"))
+        .and_then(toml::Value::as_array)
         .context("no workspace members")?
     {
         let path = Path::new(ROOT).join(member.as_str().context("invalid workspace member")?);
@@ -162,11 +164,14 @@ impl Input {
         if let Some(text) = &self.manifest {
             hashes["../Cargo.toml"] = json!(sha(text));
             let cargo: toml::Value = toml::from_str(text)?;
-            let name = cargo["package"]["name"]
-                .as_str()
+            let package = cargo.get("package").context("missing package")?;
+            let name = package
+                .get("name")
+                .and_then(toml::Value::as_str)
                 .context("missing package name")?;
-            let version = cargo["package"]["version"]
-                .as_str()
+            let version = package
+                .get("version")
+                .and_then(toml::Value::as_str)
                 .context("missing package version")?;
             portable["unit"] = json!(format!("{name} {version}"));
         }
@@ -217,6 +222,8 @@ impl Input {
         ensure!(rows.len() == expected.len(), "missing or extra function");
         let mut functions = Vec::new();
         let mut count = 0;
+        let mut ready = true;
+        let mut rejected = Vec::new();
         for (row, Contract { name, line, rules }) in rows.iter().zip(expected) {
             ensure!(
                 row["name"] == name && row["line"] == line && row["file"] == file,
@@ -226,14 +233,22 @@ impl Input {
                 row["assumes_type_parameters"] == false,
                 "assumptions for {name}"
             );
-            ensure!(
-                row["safe"] == "yes" && row["panics"] == "never" && row["ends"] == "yes",
-                "partial result for {name}"
+            // Only exact matches count. Repeating one green row cannot replace
+            // a different rule, even when the totals in the report are equal.
+            let reported = row["rules"].as_array().context("missing rule table")?;
+            let proved = reported.iter().zip(&rules).filter(|(a, b)| a == b).count();
+            let complete =
+                rats_script::complete(rules.len() as u64, reported.len() as u64, proved as u64);
+            let ok = rats_script::accept(
+                row["safe"] == "yes",
+                row["panics"] == "never",
+                row["ends"] == "yes",
+                complete,
             );
-            ensure!(
-                row["rules"] == Value::Array(rules.clone()),
-                "missing, changed or unproved rule for {name}"
-            );
+            ready = rats_script::advance(ready, ok);
+            if !ok {
+                rejected.push(name.clone());
+            }
             count += rules.len();
             let asked: Vec<_> = ["safe", "never panics", "ends"]
                 .into_iter()
@@ -245,6 +260,7 @@ impl Input {
                 "verdict":"proved", "given":[], "asked":asked, "why":[]
             }));
         }
+        ensure!(ready, "incomplete proof for {}", rejected.join(", "));
         portable["functions"] = Value::Array(functions);
         ensure!(
             report["verdicts"] == portable,

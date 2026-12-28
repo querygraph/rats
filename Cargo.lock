@@ -294,6 +294,7 @@ dependencies = [
  "proc-macro2",
  "rats-flow",
  "rats-layout",
+ "rats-script",
  "serde_json",
  "sha2",
  "syn 2.0.119",
@@ -308,6 +309,10 @@ version = "0.1.0"
 
 [[package]]
 name = "rats-layout"
+version = "0.1.0"
+
+[[package]]
+name = "rats-script"
 version = "0.1.0"
 
 [[package]]

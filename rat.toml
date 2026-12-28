@@ -1,2 +1,2 @@
 [workspace]
-members = ["crates/flow", "crates/layout"]
+members = ["crates/flow", "crates/layout", "crates/script"]

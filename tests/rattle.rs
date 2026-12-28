@@ -5,6 +5,7 @@ mod common;
 
 const LAYOUT: &str = include_str!("../crates/layout/src/lib.rs");
 const FLOW: &str = include_str!("../crates/flow/src/lib.rs");
+const SCRIPT: &str = include_str!("../crates/script/src/lib.rs");
 
 fn contracts(rust: &str) -> String {
     let mut out = String::from("#![dialect(Rust)]\n");
@@ -25,7 +26,7 @@ fn contracts(rust: &str) -> String {
 
 #[test]
 fn contracts_keep_the_native_bodies() {
-    for source in [LAYOUT, FLOW] {
+    for source in [LAYOUT, FLOW, SCRIPT] {
         let annotated = contracts(source);
         let mut total = false;
         let mut postcondition = false;
@@ -93,5 +94,16 @@ fn flow_contracts() {
         "next: a.next && b.next",
         "next: a.next || b.next",
         "sequence-returns-clause-next_path",
+    );
+}
+
+#[test]
+#[ignore = "requires rat with the pinned Rattle toolchain"]
+fn script_contracts() {
+    check_mutation(
+        SCRIPT,
+        "&& proved == reported\n}",
+        "&& proved <= reported\n}",
+        "complete-returns-clause-exact",
     );
 }
