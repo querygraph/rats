@@ -1,18 +1,18 @@
 # Rats
 
-Rats is a proving ground for the subset of Rust that Box and Lux use
+Rats is a proving ground for the subset of Rust that Box and Lox use
 with Rattle. Each library is ordinary, dependency-free Rust. Cargo, Rat
 and Rox all read the same `src/lib.rs` in that library.
 
 | Cargo package | Rust import and Rat name | Used by | Functions | Rox rules | Direct Rattle postconditions |
 | --- | --- | --- | ---: | ---: | ---: |
-| [rats-layout](crates/layout/src/lib.rs) | `rats_layout` | Box and Lux | 5 | 16 | 17 |
-| [rats-flow](crates/flow/src/lib.rs) | `rats_flow` | Lux | 4 | 7 | 15 |
-| [rats-script](crates/script/src/lib.rs) | `rats_script` | Box, Lux and the shared Rox checker | 3 | 6 | 3 |
+| [rats-layout](crates/layout/src/lib.rs) | `rats_layout` | Box and Lox | 5 | 16 | 17 |
+| [rats-flow](crates/flow/src/lib.rs) | `rats_flow` | Lox | 4 | 7 | 15 |
+| [rats-script](crates/script/src/lib.rs) | `rats_script` | Box, Lox and the shared Rox checker | 3 | 6 | 3 |
 
 Use `rats-` for every Cargo package in this dialect. Rat uses underscores
 in package names. The root `rats-checks` package hosts the checker and tests. All
-packages have `publish = false`. Box and Lux pin the same Git revision.
+packages have `publish = false`. Box and Lox pin the same Git revision.
 The Den serves the checked libraries and standalone scripts.
 
 ## Read one output bit
@@ -66,7 +66,7 @@ The small `rats-script` library uses those counts and the three safety
 results to decide whether to accept a function. The host and that library
 are tested separately, including a mutation that accepts too few proofs.
 
-Box and Lux also use `complete` on AnTT replays. Count every theorem row,
+Box and Lox also use `complete` on AnTT replays. Count every theorem row,
 including an untrusted one. Compare the requested names with the distinct
 trusted names, and pass their counts and the row count to `complete`.
 The [replay tests](scripts/tests/den.rs) compare this decision with the
@@ -176,8 +176,8 @@ The tests exercise the matching behavior. The six Rox rules on
 ## Use the source
 
 Pin each dependency to the same full commit in
-`https://github.com/querygraph/rats`. Box and Lux use `rats-layout` and
-`rats-script`. Lux also uses `rats-flow`. A Rat consumer can use the
+`https://github.com/querygraph/rats`. Box and Lox use `rats-layout` and
+`rats-script`. Lox also uses `rats-flow`. A Rat consumer can use the
 corresponding directories under `crates/` from that exact checkout. Keep
 the reusable implementations, contracts, probes and counterexamples here.
 

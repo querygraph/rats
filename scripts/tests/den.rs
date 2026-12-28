@@ -33,7 +33,7 @@ fn exactly_the_requested_proofs() {
     }
 }
 
-// Box and Lux parse different theorem namespaces. After that, the shared
+// Box and Lox parse different theorem namespaces. After that, the shared
 // count check plus name matching must agree with the signed script. The
 // script checks names only, so independently require every row to be trusted.
 #[test]

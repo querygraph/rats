@@ -3,7 +3,7 @@ members = ["crates/flow", "crates/layout", "crates/script"]
 default-members = [".", "crates/flow", "crates/layout", "crates/script"]
 resolver = "3"
 
-# The checker and tests stay out of the libraries used by Box and Lux.
+# The checker and tests stay out of the libraries used by Box and Lox.
 [package]
 name = "rats-checks"
 version = "0.0.0"

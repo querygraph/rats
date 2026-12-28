@@ -1,7 +1,7 @@
 [package]
 name = "rats-layout"
 version = "0.1.0"
-description = "Bit positions, contiguous spans and decision-diagram ranks for Box and Lux"
+description = "Bit positions, contiguous spans and decision-diagram ranks for Box and Lox"
 license = "Apache-2.0"
 repository = "https://github.com/querygraph/rats"
 edition = "2024"

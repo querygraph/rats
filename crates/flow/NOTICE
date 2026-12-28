@@ -1,9 +1,9 @@
 Rats
 Copyright 2026 Alexy Khrabrov
 
-Rats brings together Rust functions used in Box and Lux.
-The flow summaries, word checks and span classification originate in Lux.
-The shared source_bit retains Lux's (width, count, out, left) interface and
+Rats brings together Rust functions used in Box and Lox.
+The flow summaries, word checks and span classification originate in Lox.
+The shared source_bit retains Lox's (width, count, out, left) interface and
 adds the directional padding checks from Box. The order function adapts
 Box's decision-diagram ranking and adds direct Rattle contracts.
 

@@ -1,4 +1,4 @@
-//! Independent Rust oracles for the layout consumed by Box and Lux.
+//! Independent Rust oracles for the layout consumed by Box and Lox.
 use rats_layout::{order, shift_block, shift_ok, source_bit, word};
 
 #[test]
@@ -46,7 +46,7 @@ fn ranks_and_guards_cover_extreme_inputs() {
         assert_eq!(order(byte, false), byte);
         assert_eq!(order(byte, true), !byte);
         assert_eq!(order(order(byte, true), true), byte);
-        // word is Lux's paired-word predicate. Box also uses 8- and 16-bit shifts.
+        // word is Lox's paired-word predicate. Box also uses 8- and 16-bit shifts.
         assert_eq!(word(byte), matches!(byte, 32 | 64));
         for count in 0..=256u64 {
             assert_eq!(shift_ok(byte, count), count < u64::from(byte));
