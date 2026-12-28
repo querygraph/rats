@@ -1,6 +1,2 @@
-[package]
-name = "rats"
-version = "0.1.0"
-root = "src/lib.rs"
-
-[dependencies]
+[workspace]
+members = ["crates/flow", "crates/layout"]

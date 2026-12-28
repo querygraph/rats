@@ -1,10 +1,11 @@
 Rats
+Copyright 2026 Alexy Khrabrov
 
-The flow functions, word checks and span classification originate in Lux.
+Rats brings together Rust functions used in Box and Lux.
+The flow summaries, word checks and span classification originate in Lux.
 The shared source_bit retains Lux's (width, count, out, left) interface and
 adds the directional padding checks from Box. The order function adapts
 Box's decision-diagram ranking and adds direct Rattle contracts.
 
-Box contributions, including the Rox report checker, originate in the
-Rox project, Copyright 2026 Alexy Khrabrov, Apache License, Version 2.0.
-See LICENSES/Apache-2.0.txt for those portions.
+Box and the original report checker are part of the Rox project.
+Rox, Copyright 2026 Alexy Khrabrov, Apache License, Version 2.0.

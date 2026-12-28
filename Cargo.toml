@@ -1,12 +1,18 @@
+[workspace]
+members = ["crates/flow", "crates/layout"]
+default-members = [".", "crates/flow", "crates/layout"]
+resolver = "3"
+
+# Only integration tests live at the root. Neither tool links a test harness.
 [package]
-name = "rats"
-version = "0.1.0"
+name = "rats-checks"
+version = "0.0.0"
 edition = "2024"
 publish = false
-repository = "https://github.com/querygraph/rats"
-description = "Pure Rust shared by Box and Lux, checked with Rattle and Rox"
 
 [dev-dependencies]
+rats-flow = { path = "crates/flow" }
+rats-layout = { path = "crates/layout" }
 serde_json = "1"
 tempfile = "3"
 
