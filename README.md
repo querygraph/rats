@@ -8,7 +8,7 @@ and Rox all read the same `src/lib.rs` in that library.
 | --- | --- | --- | ---: | ---: | ---: |
 | [rats-layout](crates/layout/src/lib.rs) | `rats_layout` | Box and Lux | 5 | 16 | 17 |
 | [rats-flow](crates/flow/src/lib.rs) | `rats_flow` | Lux | 4 | 7 | 15 |
-| [rats-script](crates/script/src/lib.rs) | `rats_script` | The shared Rox checker | 3 | 6 | 3 |
+| [rats-script](crates/script/src/lib.rs) | `rats_script` | Box, Lux and the shared Rox checker | 3 | 6 | 3 |
 
 Use `rats-` for every Cargo package in this dialect. Rat uses underscores
 in package names. The root `rats-checks` package hosts the checker and tests. All
@@ -30,7 +30,7 @@ assert_eq!(source_bit(32, 3, 2, true), 32); // zero padding
 ```
 
 Box uses this function to wire shifts and `order` to choose a decision
-diagram traversal. Lux also uses `shift_block` to classify a span as
+diagram traversal. Both compilers use `shift_block` to classify a span as
 all padding, entirely live, or mixed. The [native tests](tests/layout.rs)
 compare all 33,554,432 combinations of the four `source_bit` arguments
 against signed, widened indexing. They also reconstruct shifted one-hot
@@ -65,6 +65,13 @@ each clause by position, line, wording and proof status before counting it.
 The small `rats-script` library uses those counts and the three safety
 results to decide whether to accept a function. The host and that library
 are tested separately, including a mutation that accepts too few proofs.
+
+Box and Lux also use `complete` on AnTT replays. Count every theorem row,
+including an untrusted one. Compare the requested names with the distinct
+trusted names, and pass their counts and the row count to `complete`.
+The [replay tests](scripts/tests/den.rs) compare this decision with the
+standalone Den script across missing, duplicate, extra and untrusted rows.
+The compiler adapters check the kernel summaries and parse the proof logs.
 
 ## Run the checks
 
@@ -166,9 +173,9 @@ The tests exercise the matching behavior. The six Rox rules on
 ## Use the source
 
 Pin each dependency to the same full commit in
-`https://github.com/querygraph/rats`. Box needs only `rats-layout`.
-Lux also uses `rats-flow`. A Rat consumer can use the corresponding
-`crates/layout` and `crates/flow` paths from that exact checkout. Keep
+`https://github.com/querygraph/rats`. Box and Lux use `rats-layout` and
+`rats-script`. Lux also uses `rats-flow`. A Rat consumer can use the
+corresponding directories under `crates/` from that exact checkout. Keep
 the reusable implementations, contracts, probes and counterexamples here.
 
 For a new member add `crates/<name>` to both workspaces. Use matching

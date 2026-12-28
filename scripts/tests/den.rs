@@ -4,7 +4,7 @@
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use std::{env, fs, path::Path, process::Command};
+use std::{collections::BTreeSet, env, fs, path::Path, process::Command};
 
 #[allow(dead_code)]
 #[path = "../proof_set.rs"]
@@ -30,6 +30,58 @@ fn exactly_the_requested_proofs() {
         "a b -- a",
     ] {
         assert!(!check(bad), "{bad}");
+    }
+}
+
+// Box and Lux parse different theorem namespaces. After that, the shared
+// count check plus name matching must agree with the signed script. The
+// script checks names only, so independently require every row to be trusted.
+#[test]
+fn replay_counts_and_names_agree_with_the_den_script() {
+    let names = ["first", "second", "extra"];
+    for requested in [
+        &names[..0],
+        &names[..1],
+        &names[..2],
+        &names[..3],
+        &["first", "first"],
+        &["first", "second", "first"],
+    ] {
+        let expected: BTreeSet<_> = requested.iter().copied().collect();
+        // Each digit selects one of three names and its trust bit.
+        for length in 0..=4 {
+            for mut code in 0..6usize.pow(length) {
+                let mut trusted = BTreeSet::new();
+                let mut reported = Vec::new();
+                let mut all_trusted = true;
+                for _ in 0..length {
+                    let name = names[code % 3];
+                    reported.push(name);
+                    if code % 6 < 3 {
+                        trusted.insert(name);
+                    } else {
+                        all_trusted = false;
+                    }
+                    code /= 6;
+                }
+                let counts = rats_script::complete(
+                    requested.len() as u64,
+                    reported.len() as u64,
+                    trusted.len() as u64,
+                );
+                let args = requested
+                    .iter()
+                    .copied()
+                    .chain(["--"])
+                    .chain(reported.iter().copied());
+                let exact = proof_set::complete(args.map(str::to_owned));
+                assert_eq!(
+                    counts && expected == trusted,
+                    exact && all_trusted,
+                    "requested {requested:?}, reported {reported:?}, trusted {trusted:?}"
+                );
+            }
+        }
     }
 }
 
