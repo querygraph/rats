@@ -1,0 +1,4 @@
+# rat writes this file. Commit it, and don't edit it.
+format = 1
+rattle = "3237c1496bb7566637d2bacf51c67d8c984d4e56"
+inputs = "2ac810870665372f186586ebbab76664"

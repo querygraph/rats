@@ -1,0 +1,14 @@
+[package]
+name = "rats"
+version = "0.1.0"
+edition = "2024"
+publish = false
+repository = "https://github.com/querygraph/rats"
+description = "Pure Rust shared by Box and Lux, checked with Rattle and Rox"
+
+[dev-dependencies]
+serde_json = "1"
+tempfile = "3"
+
+[profile.release]
+overflow-checks = true
