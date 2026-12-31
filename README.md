@@ -200,6 +200,22 @@ whose Python tests this script replaces. As a control, try `true {}`
 and `false {}` as the checker: both must fail. Nothing in the script is
 proved.
 
+[long_record.rs](scripts/long_record.rs) makes one line of a small export very
+long and runs the checker on it with several numbers of threads. A checker that
+starts its threads while it reads can start them twice on such a file, and then
+refuse a correct file or crash. Only what does not matter gets long, so the
+answer must stay the same.
+
+```sh
+rustc --edition=2024 -O scripts/long_record.rs -o target/long-record
+target/long-record good.ndjson bad.ndjson -- ./checker -j {j} {}
+```
+
+`good.ndjson` and `bad.ndjson` are any two small exports that the checker accepts
+and refuses. There is one file on disk at a time, of at most 100 MB unless
+`--disk` says otherwise, and it is removed after its runs. A race may stay hidden
+in every run, so passing does not prove that a checker has none.
+
 ## Use the source
 
 Pin each dependency to the same full commit in
